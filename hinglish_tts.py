@@ -1,308 +1,200 @@
-import asyncio
-import edge_tts
-import os
-import re
-import uuid
-import subprocess
-import shutil
-from datetime import datetime
+"""CLI entrypoint for Hinglish / Hindi / English Edge TTS."""
+
+import argparse
+from pathlib import Path
+import sys
+
+from tts_engine import (
+    DEFAULT_INPUT_DIR,
+    DEFAULT_OUTPUT_DIR,
+    DEFAULT_VOICE_KEY,
+    VOICES,
+    build_output_path,
+    merge_audio,
+    resolve_voice,
+    split_text,
+    text_to_speech,
+)
+from tts_engine.config import (
+    DEFAULT_PITCH,
+    DEFAULT_RATE,
+    DEFAULT_VOLUME,
+    DEFAULT_WATCH_INTERVAL,
+    ensure_io_dirs,
+)
+from tts_engine.runner import (
+    convert_file,
+    convert_folder,
+    print_voices,
+    run_interactive,
+    watch_folder,
+)
+
+__all__ = [
+    "VOICES",
+    "split_text",
+    "merge_audio",
+    "text_to_speech",
+    "main",
+]
 
 
-# ==============================
-# CONFIGURATION
-# ==============================
-
-VOICES = {
-    "1": {
-        "name": "Hindi Male",
-        "voice": "hi-IN-MadhurNeural",
-    },
-    "2": {
-        "name": "Hindi Female",
-        "voice": "hi-IN-SwaraNeural",
-    },
-    "3": {
-        "name": "English India Male",
-        "voice": "en-IN-PrabhatNeural",
-    },
-    "4": {
-        "name": "English India Female",
-        "voice": "en-IN-NeerjaNeural",
-    },
-}
-
-# Edge TTS request safe chunk size
-MAX_CHUNK_LENGTH = 4500
+def _configure_console_encoding() -> None:
+    """Ensure UTF-8 console output on Windows terminals."""
+    for stream_name in ("stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
 
 
-# ==============================
-# TEXT CHUNKING
-# ==============================
-
-def split_text(text, max_length=MAX_CHUNK_LENGTH):
-    """
-    Large text ko intelligently chhote chunks me divide karta hai.
-    Sentence ko unnecessarily break karne se bachne ki koshish karta hai.
-    """
-
-    # Extra spaces clean
-    text = re.sub(r"\s+", " ", text).strip()
-
-    if len(text) <= max_length:
-        return [text]
-
-    sentences = re.split(
-        r'(?<=[.!?।])\s+',
-        text
+def build_parser() -> argparse.ArgumentParser:
+    """Create the CLI argument parser."""
+    parser = argparse.ArgumentParser(
+        description="Convert .txt files or pasted text into MP3 audio using Edge TTS.",
     )
-
-    chunks = []
-    current_chunk = ""
-
-    for sentence in sentences:
-
-        # Agar ek sentence khud bahut lamba hai
-        if len(sentence) > max_length:
-
-            if current_chunk:
-                chunks.append(current_chunk.strip())
-                current_chunk = ""
-
-            words = sentence.split()
-            temp = ""
-
-            for word in words:
-                if len(temp) + len(word) + 1 > max_length:
-                    chunks.append(temp.strip())
-                    temp = word
-                else:
-                    temp += " " + word if temp else word
-
-            if temp:
-                current_chunk = temp
-
-            continue
-
-        # Normal sentence chunking
-        if len(current_chunk) + len(sentence) + 1 > max_length:
-
-            if current_chunk:
-                chunks.append(current_chunk.strip())
-
-            current_chunk = sentence
-
-        else:
-            current_chunk += " " + sentence if current_chunk else sentence
-
-    if current_chunk:
-        chunks.append(current_chunk.strip())
-
-    return chunks
-
-
-# ==============================
-# AUDIO MERGING
-# ==============================
-
-def merge_audio(audio_files, output_file):
-    """
-    ffmpeg se sabhi MP3 chunks ko ek single final MP3 me merge karta hai.
-    """
-
-    concat_file = "concat_list.txt"
-
-    with open(concat_file, "w", encoding="utf-8") as f:
-        for audio in audio_files:
-            absolute_path = os.path.abspath(audio)
-            f.write(f"file '{absolute_path}'\n")
-
-    command = [
-        "ffmpeg",
-        "-y",
-        "-f",
-        "concat",
-        "-safe",
-        "0",
+    parser.add_argument(
+        "source",
+        nargs="?",
+        help="Optional .txt file or folder path to convert automatically.",
+    )
+    parser.add_argument(
+        "-a",
+        "--auto",
+        action="store_true",
+        help="Automatically convert all .txt files from input/ to output/.",
+    )
+    parser.add_argument(
+        "-w",
+        "--watch",
+        action="store_true",
+        help="Watch input/ folder and automatically create MP3 when .txt is added.",
+    )
+    parser.add_argument(
         "-i",
-        concat_file,
-        "-c:a",
-        "libmp3lame",
-        "-b:a",
-        "128k",
-        output_file,
-    ]
-
-    result = subprocess.run(
-        command,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True
+        "--input",
+        dest="input_path",
+        help=f"Input .txt file or folder (default: {DEFAULT_INPUT_DIR}).",
     )
-
-    # Cleanup
-    if os.path.exists(concat_file):
-        os.remove(concat_file)
-
-    if result.returncode != 0:
-        print("\n❌ Audio merge failed!")
-        print(result.stderr)
-        return False
-
-    return True
-
-
-# ==============================
-# TTS
-# ==============================
-
-async def text_to_speech(text, voice):
-
-    # Unique folder
-    unique_id = uuid.uuid4().hex[:8]
-
-    temp_dir = f"temp_tts_{unique_id}"
-    os.makedirs(temp_dir, exist_ok=True)
-
-    # Unique final filename
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-
-    output_dir = "tts_output"
-    os.makedirs(output_dir, exist_ok=True)
-
-    final_file = os.path.join(
-        output_dir,
-        f"Hinglish_TTS_{timestamp}_{unique_id}.mp3"
+    parser.add_argument(
+        "-o",
+        "--output",
+        dest="output_path",
+        help=f"Output .mp3 file or folder (default: {DEFAULT_OUTPUT_DIR}).",
     )
+    parser.add_argument(
+        "-v",
+        "--voice",
+        default=DEFAULT_VOICE_KEY,
+        help="Voice number (1-4) or Edge TTS voice name (default: 1).",
+    )
+    parser.add_argument("--rate", default=DEFAULT_RATE, help="Speech rate (default: +0%%).")
+    parser.add_argument("--pitch", default=DEFAULT_PITCH, help="Speech pitch (default: +0Hz).")
+    parser.add_argument("--volume", default=DEFAULT_VOLUME, help="Speech volume (default: +0%%).")
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=DEFAULT_WATCH_INTERVAL,
+        help="Polling interval in seconds for --watch mode (default: 2.0).",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Regenerate MP3 even if an up-to-date MP3 already exists.",
+    )
+    parser.add_argument(
+        "--list-voices",
+        action="store_true",
+        help="Show available built-in voices and exit.",
+    )
+    return parser
 
-    print("\n📖 Text prepare ho raha hai...")
 
-    chunks = split_text(text)
+def main(argv: list[str] | None = None) -> int:
+    """Run CLI in automatic, watch, single-file, or interactive mode."""
+    _configure_console_encoding()
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
-    print(f"🧩 Total chunks: {len(chunks)}")
-    print("🎙️ Speech generation start...\n")
+    if args.list_voices:
+        print_voices()
+        return 0
 
-    audio_files = []
+    input_target = Path(args.source or args.input_path) if (args.source or args.input_path) else DEFAULT_INPUT_DIR
+    output_target = Path(args.output_path) if args.output_path else DEFAULT_OUTPUT_DIR
+
+    # Always prepare the default input/output workspace folders.
+    ensure_io_dirs(DEFAULT_INPUT_DIR, DEFAULT_OUTPUT_DIR)
+
+    voice_name, voice_id = resolve_voice(args.voice)
+    tts_kwargs = {
+        "rate": args.rate,
+        "pitch": args.pitch,
+        "volume": args.volume,
+    }
 
     try:
-
-        for i, chunk in enumerate(chunks, start=1):
-
-            chunk_file = os.path.join(
-                temp_dir,
-                f"chunk_{i:04d}.mp3"
+        if args.watch:
+            if input_target.is_file():
+                print("❌ --watch mode requires a folder path, not a single file.")
+                return 1
+            print(f"\n🎤 Selected: {voice_name} ({voice_id})")
+            watch_folder(
+                input_dir=input_target,
+                output_dir=output_target,
+                voice=voice_id,
+                interval=args.interval,
+                overwrite=args.overwrite,
+                **tts_kwargs,
             )
+            return 0
 
-            print(
-                f"🔊 Chunk {i}/{len(chunks)} generate ho raha hai..."
+        if args.source or args.input_path or args.auto:
+            print(f"\n🎤 Selected: {voice_name} ({voice_id})")
+            if input_target.is_file():
+                mp3_path = (
+                    output_target
+                    if output_target.suffix.lower() == ".mp3"
+                    else build_output_path(input_target, output_target, input_root=DEFAULT_INPUT_DIR)
+                )
+                status, _ = convert_file(
+                    txt_path=input_target,
+                    output_path=mp3_path,
+                    voice=voice_id,
+                    overwrite=args.overwrite or bool(args.source or args.input_path),
+                    **tts_kwargs,
+                )
+                return 1 if status == "failed" else 0
+
+            if args.source or args.input_path:
+                if not input_target.exists():
+                    print(f"❌ Input path nahi mila: {input_target}")
+                    return 1
+
+            stats = convert_folder(
+                input_dir=input_target,
+                output_dir=output_target,
+                voice=voice_id,
+                overwrite=args.overwrite,
+                **tts_kwargs,
             )
+            return 1 if stats["failed"] else 0
 
-            communicate = edge_tts.Communicate(
-                text=chunk,
-                voice=voice,
-                rate="+0%",
-                pitch="+0Hz",
-                volume="+0%"
-            )
-
-            await communicate.save(chunk_file)
-
-            audio_files.append(chunk_file)
-
-        print("\n🔗 Sab audio parts merge ho rahe hain...")
-
-        success = merge_audio(audio_files, final_file)
-
-        if success:
-            print("\n" + "=" * 50)
-            print("✅ SUCCESS!")
-            print("=" * 50)
-            print(f"📁 Audio saved at:")
-            print(os.path.abspath(final_file))
-            print("=" * 50)
-
-        else:
-            print("❌ Final audio create nahi ho saka.")
-
-    finally:
-
-        # Temporary files cleanup
-        if os.path.exists(temp_dir):
-            shutil.rmtree(temp_dir)
-
-
-# ==============================
-# MAIN
-# ==============================
-
-def main():
-
-    print("\n" + "=" * 50)
-    print("🎙️ HINGLISH / HINDI EDGE TTS")
-    print("=" * 50)
-
-    print("\nAvailable Voices:\n")
-
-    for key, data in VOICES.items():
-        print(
-            f"{key}. {data['name']} "
-            f"({data['voice']})"
-        )
-
-    choice = input("\nVoice choose karo [Default: 1]: ").strip()
-
-    if choice not in VOICES:
-        choice = "1"
-
-    voice = VOICES[choice]["voice"]
-
-    print(
-        f"\n🎤 Selected: {VOICES[choice]['name']}"
-    )
-
-    print("\n" + "-" * 50)
-    print("📝 Apna text paste karo.")
-    print("⌨️  Complete hone ke baad:")
-    print("Type karo: DONE")
-    print("-" * 50 + "\n")
-
-    lines = []
-
-    while True:
-
-        try:
-            line = input()
-
-            if line.strip() == "DONE":
-                break
-
-            lines.append(line)
-
-        except EOFError:
-            break
-
-    text = "\n".join(lines).strip()
-
-    if not text:
-        print("\n❌ Text empty hai!")
-        return
-
-    word_count = len(text.split())
-
-    print(
-        f"\n📊 Total words: {word_count:,}"
-    )
-
-    try:
-        asyncio.run(
-            text_to_speech(text, voice)
+        return run_interactive(
+            input_dir=DEFAULT_INPUT_DIR,
+            output_dir=DEFAULT_OUTPUT_DIR,
+            **tts_kwargs,
         )
 
     except KeyboardInterrupt:
         print("\n\n⚠️ Process cancelled.")
-
-    except Exception as e:
-        print(f"\n❌ Error: {e}")
+        return 130
+    except Exception as exc:
+        print(f"\n❌ Error: {exc}")
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

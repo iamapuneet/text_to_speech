@@ -37,8 +37,9 @@ def discover_txt_files(input_dir: Path) -> list[Path]:
 
     files = [
         path
-        for path in input_dir.rglob("*.txt")
+        for path in input_dir.rglob("*")
         if path.is_file()
+        and path.suffix.lower() == ".txt"
         and not any(part.startswith((".", "~")) for part in path.relative_to(input_dir).parts)
     ]
     return sorted(files)

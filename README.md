@@ -13,9 +13,12 @@ It converts Hindi, Hinglish, and English text into high-quality MP3 audio and su
 - 🇮🇳 Indian English voices
 - 📝 Supports Hindi, Hinglish, and English text
 - 📚 Supports very large text, including 10,000, 20,000+ words
+- 📂 Dedicated `input/` and `output/` folders for `.txt` -> `.mp3` conversion
+- ⚡ **Automatic batch mode**: drop `.txt` files into `input/` and generate matching `.mp3` files in `output/`
+- 👀 **Auto-watch mode** (`--watch`): automatically converts new or updated `.txt` files as soon as they are added
+- 📄 Single `.txt` file CLI & interactive paste support
 - 🧩 Automatically splits large text into safe chunks
-- 🔗 Automatically merges all chunks into one MP3 file
-- 🆔 Generates a unique filename every time
+- 🔗 Automatically merges multi-chunk audio into one MP3 file (and skips FFmpeg for single-chunk inputs)
 - 🗑️ Automatically removes temporary files
 - 📱 Works on Android with Termux
 - 🐧 Works on Linux
@@ -178,53 +181,50 @@ python hinglish_tts.py
 
 ## 🚀 How to Use
 
-Run:
+### 1. Automatic Folder Conversion (`input/` -> `output/`)
+
+Put one or more `.txt` files inside the `input/` folder (for example `input/story.txt`), then run:
+
+```bash
+python hinglish_tts.py --auto
+```
+
+Each `.txt` file is automatically converted into a matching `.mp3` file in `output/` (for example `output/story.mp3`). Existing up-to-date `.mp3` files are skipped unless `--overwrite` is passed.
+
+### 2. Auto-Watch Mode (Create MP3 Automatically on New `.txt`)
+
+Keep the watcher running so any `.txt` file you add or update in `input/` is converted to `.mp3` in `output/` automatically:
+
+```bash
+python hinglish_tts.py --watch
+```
+
+### 3. Convert a Specific `.txt` File
+
+```bash
+python hinglish_tts.py path/to/notes.txt
+python hinglish_tts.py input/story.txt --voice 2
+python hinglish_tts.py input/story.txt -o output/custom_name.mp3
+```
+
+### 4. Interactive Mode
+
+Run without arguments to choose between `input/` auto-conversion, a `.txt` file path, watch mode, or pasting text manually (`DONE` to finish):
 
 ```bash
 python hinglish_tts.py
 ```
 
-Select your preferred voice.
-
-Then paste your text into the terminal.
-
-When you have finished entering the text, type:
-
-```text
-DONE
-```
-
-Example:
-
-```text
-Hello dosto, aaj hum ek interesting topic ke baare mein baat karenge.
-
-DONE
-```
-
-The program will automatically:
-
-1. Count your words
-2. Split large text into safe chunks
-3. Generate audio for every chunk
-4. Merge all chunks into one MP3 file
-5. Remove temporary files
-6. Save the final audio
-
 ---
 
-## 📁 Output
+## 📁 Input & Output
 
-All generated audio files are saved inside:
-
-```text
-tts_output/
-```
-
-Every audio file gets a unique name:
+- Put `.txt` files in: `input/`
+- Generated `.mp3` files are saved in: `output/`
+- Manual pasted-text runs get unique names like:
 
 ```text
-Hinglish_TTS_20260831_123456_a1b2c3d4.mp3
+output/Hinglish_TTS_20260831_123456_a1b2c3d4.mp3
 ```
 
 ---
@@ -246,12 +246,20 @@ Then allow the storage permission.
 ```text
 text_to_speech/
 │
-├── hinglish_tts.py
+├── hinglish_tts.py          # CLI entrypoint
+├── tts_engine/              # Modular TTS package
+│   ├── __init__.py
+│   ├── config.py            # Voices, defaults, folder paths
+│   ├── text_utils.py        # Multi-encoding reader, discovery, chunking
+│   ├── audio.py             # Edge TTS synthesis & FFmpeg merging
+│   └── runner.py            # Auto batch, watch mode, interactive CLI
+├── input/                   # Drop .txt files here
+├── output/                  # Auto-generated .mp3 files land here
+├── tests/                   # Unit tests
+│   └── test_tts.py
 ├── requirements.txt
-├── README.md
-├── LICENSE
 ├── .gitignore
-└── tts_output/
+└── README.md
 ```
 
 ---
