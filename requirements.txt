@@ -1,1 +1,2 @@
 edge-tts
+imageio-ffmpeg; platform_system == "Windows"

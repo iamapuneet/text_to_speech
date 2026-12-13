@@ -23,8 +23,17 @@ except ImportError:  # pragma: no cover - handled cleanly at runtime
 
 
 def ensure_ffmpeg() -> str | None:
-    """Return path to ffmpeg executable if available on PATH, else None."""
-    return shutil.which("ffmpeg")
+    """Return path to ffmpeg executable via PATH or optional imageio-ffmpeg fallback."""
+    system_ffmpeg = shutil.which("ffmpeg")
+    if system_ffmpeg:
+        return system_ffmpeg
+
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
 
 
 def _escape_concat_path(path: Path) -> str:
@@ -46,7 +55,8 @@ def merge_audio(audio_files: list[str | Path], output_file: str | Path) -> bool:
         shutil.copy2(paths[0], dest)
         return True
 
-    if ensure_ffmpeg() is None:
+    ffmpeg_exe = ensure_ffmpeg()
+    if ffmpeg_exe is None:
         print("\n❌ FFmpeg nahi mila! Multiple audio chunks merge karne ke liye FFmpeg install karo.")
         return False
 
@@ -56,7 +66,7 @@ def merge_audio(audio_files: list[str | Path], output_file: str | Path) -> bool:
         concat_file.write_text("".join(lines), encoding="utf-8")
 
         command = [
-            "ffmpeg",
+            ffmpeg_exe,
             "-y",
             "-f",
             "concat",
