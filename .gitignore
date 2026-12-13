@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Temporary TTS files
+temp_tts_*/
+concat_list.txt
+
+# User input text files and generated audio outputs (keep folder structure)
+input/*.txt
+output/*.mp3
+tts_output/
